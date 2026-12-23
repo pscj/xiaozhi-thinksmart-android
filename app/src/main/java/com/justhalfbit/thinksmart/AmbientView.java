@@ -564,9 +564,12 @@ final class AmbientView extends FrameLayout {
       artCaption.setVisibility(GONE);
       return;
     }
-    ArtStories.Caption zh = ArtStories.forArtwork(artwork);
-    artTitle.setText(zh != null ? zh.titleZh : artwork.title);
-    String artist = zh != null ? zh.artistZh : artwork.artist;
+    // Manual entry, else automatic Wikidata enrichment, else English API
+    // text; each field falls back on its own (a painting may gain a Chinese
+    // story line before it has a Chinese title, and vice versa).
+    ArtStories.Caption zh = artRepository.captionFor(artwork);
+    artTitle.setText(zh != null && !zh.titleZh.isEmpty() ? zh.titleZh : artwork.title);
+    String artist = zh != null && !zh.artistZh.isEmpty() ? zh.artistZh : artwork.artist;
     artMeta.setText(artist == null || artist.isEmpty()
         ? artwork.year : artist + " · " + artwork.year);
     artStory.setText(zh != null ? zh.storyZh : "");

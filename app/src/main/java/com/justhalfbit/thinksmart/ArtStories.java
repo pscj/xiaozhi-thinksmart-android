@@ -6,11 +6,13 @@ import java.util.Map;
 /**
  * Optional Chinese caption text for art mode, keyed by namespaced artwork id (cle-/met-).
  *
- * <p>The API only carries English title/artist and no story line, so entries
- * here override the caption with a Chinese title/artist and one story
- * sentence. Paintings without an entry show the English title and
- * artist·year with the story line left empty — stories are never invented
- * at runtime. Add entries by artwork id as they are written and verified.
+ * <p>The API only carries English title/artist and no story line. Chinese
+ * captions are filled automatically at runtime by {@link ArtEnrichment}
+ * (Wikidata zh labels + Chinese Wikipedia first sentence, strong-match
+ * verified); entries here are manual overrides and win over the automatic
+ * result, e.g. to correct a translation. Paintings with neither show the
+ * English title and artist·year with the story line left empty — stories
+ * are never invented at runtime.
  */
 final class ArtStories {
 

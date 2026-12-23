@@ -58,24 +58,33 @@ final class ArtRepository {
     final String artist;
     final String year;
     final String imageUrl;
+    /** Museum accession/inventory number; verifies Wikidata matches. */
+    final String accession;
 
     Artwork(String id, String title, String artist, String year, String imageUrl) {
+      this(id, title, artist, year, imageUrl, "");
+    }
+
+    Artwork(String id, String title, String artist, String year, String imageUrl,
+            String accession) {
       this.id = id;
       this.title = title;
       this.artist = artist;
       this.year = year;
       this.imageUrl = imageUrl;
+      this.accession = accession == null ? "" : accession;
     }
 
     JSONObject toJson() throws JSONException {
       return new JSONObject()
           .put("id", id).put("title", title).put("artist", artist)
-          .put("year", year).put("imageUrl", imageUrl);
+          .put("year", year).put("imageUrl", imageUrl).put("accession", accession);
     }
 
     static Artwork fromJson(JSONObject o) {
       return new Artwork(o.optString("id"), o.optString("title"),
-          o.optString("artist"), o.optString("year"), o.optString("imageUrl"));
+          o.optString("artist"), o.optString("year"), o.optString("imageUrl"),
+          o.optString("accession"));
     }
   }
 
@@ -117,6 +126,7 @@ final class ArtRepository {
   private List<Artwork> catalog;
   private String lastShownId;
   private boolean metSyncRunning;
+  private ArtEnrichment enrichment;
 
   ArtRepository(File directory) {
     this(directory, RemotePhotoRepository.createHttpClient());
@@ -168,7 +178,36 @@ final class ArtRepository {
       startBackgroundRefresh();
     }
     startMetSync();
+    startEnrichment();
     return new ArrayList<>(catalog);
+  }
+
+  /**
+   * Caption for display: manual ArtStories entry first, then the automatic
+   * Wikidata enrichment, else null (English API text, empty story line).
+   */
+  ArtStories.Caption captionFor(Artwork artwork) {
+    ArtStories.Caption manual = ArtStories.forArtwork(artwork);
+    if (manual != null) return manual;
+    return enrichment().captionFor(artwork);
+  }
+
+  private synchronized ArtEnrichment enrichment() {
+    if (enrichment == null) enrichment = new ArtEnrichment(directory, http);
+    return enrichment;
+  }
+
+  /** Background Chinese-caption enrichment; cached-image paintings first. */
+  private void startEnrichment() {
+    List<Artwork> order = new ArrayList<>();
+    Set<String> cachedIds = new HashSet<>();
+    File[] cached = imageDir().listFiles((d, name) -> name.endsWith(".jpg"));
+    if (cached != null) {
+      for (File f : cached) cachedIds.add(f.getName().replace(".jpg", ""));
+    }
+    for (Artwork a : catalog) if (cachedIds.contains(a.id)) order.add(a);
+    for (Artwork a : catalog) if (!cachedIds.contains(a.id)) order.add(a);
+    if (!order.isEmpty()) enrichment().start(order);
   }
 
   private boolean catalogStale() {
@@ -209,7 +248,7 @@ final class ArtRepository {
     while (skip < total) {
       String url = CLEVELAND_API + "?cc0=1&type=Painting&has_image=1"
           + "&limit=" + PAGE_SIZE + "&skip=" + skip
-          + "&fields=id,title,creators,creation_date,images,dimensions";
+          + "&fields=id,title,creators,creation_date,images,dimensions,accession_number";
       JSONObject page = getJson(url);
       total = page.optJSONObject("info") != null
           ? page.getJSONObject("info").optInt("total", 0) : 0;
@@ -244,7 +283,8 @@ final class ArtRepository {
           a.optString("title"),
           artistOf(a.optJSONArray("creators")),
           yearOf(a.optString("creation_date")),
-          imageUrl));
+          imageUrl,
+          a.optString("accession_number")));
     }
     return out;
   }
@@ -370,7 +410,8 @@ final class ArtRepository {
         o.optString("title"),
         o.optString("artistDisplayName").trim(),
         yearOf(o.optString("objectDate")),
-        imageUrl);
+        imageUrl,
+        o.optString("accessionNumber"));
   }
 
   static boolean metLandscape(JSONObject o) {
