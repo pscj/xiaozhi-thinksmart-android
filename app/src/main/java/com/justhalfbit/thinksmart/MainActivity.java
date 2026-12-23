@@ -85,6 +85,17 @@ public class MainActivity extends Activity implements VoiceService.Listener {
   private static final long AMBIENT_IDLE_MS = 60_000L;
   private static final long BLACK_RECHECK_MS = 30_000L;
   private static final String AMBIENT_MODE_PREF = "ambientMode";
+  private static final String STANDBY_MODE_PREF = "standbyMode";
+
+  /** Selected standby mode; falls back to the pre-art-mode boolean pref. */
+  private AmbientView.Mode standbyMode() {
+    String saved = prefs.getString(STANDBY_MODE_PREF, null);
+    if ("art".equals(saved)) return AmbientView.Mode.ART;
+    if ("photo".equals(saved)) return AmbientView.Mode.PHOTO;
+    if ("info".equals(saved)) return AmbientView.Mode.INFO;
+    return prefs.getBoolean(AMBIENT_MODE_PREF, false)
+        ? AmbientView.Mode.PHOTO : AmbientView.Mode.INFO;
+  }
   private String rendered = "";
   private Boolean lastConversationStyle, lastAbortStyle;
   private int lastModelLogo = -1;
@@ -260,8 +271,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         && !countdownShowing
         && idleMs >= AMBIENT_IDLE_MS) {
       if (!ambient.isShowing()) {
-        ambient.show(prefs.getBoolean(AMBIENT_MODE_PREF, false)
-            ? AmbientView.Mode.PHOTO : AmbientView.Mode.INFO);
+        ambient.show(standbyMode());
       }
     } else if (ambient.isShowing()) {
       ambient.hide();
@@ -756,7 +766,8 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         new AmbientRepository(this, () -> prefs.getString("http", ""), this::inSleepWindowNow),
         photosDir,
         this::displayedWakePhrase);
-    if (prefs.getBoolean(AMBIENT_MODE_PREF, false)) ambient.preparePhotos();
+    if (standbyMode() == AmbientView.Mode.PHOTO) ambient.preparePhotos();
+    else if (standbyMode() == AmbientView.Mode.ART) ambient.prepareArt();
     // Below the black curtain: the curtain still wins when the screen blanks.
     frame.addView(ambient, new FrameLayout.LayoutParams(-1, -1));
     // The countdown layer also sits below the curtain (sleep black-out wins)
@@ -1971,7 +1982,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     brightnessRowParams.topMargin = dp(8);
     bright.addView(brightnessRow, brightnessRowParams);
     LinearLayout standby = settingsCard(panel, "待机显示模式",
-        "空闲 1 分钟后进入所选模式；触摸屏幕或说唤醒词可返回。两种模式不会自动切换。");
+        "空闲 1 分钟后进入所选模式；触摸屏幕或说唤醒词可返回。各模式不会自动切换。");
     RadioGroup standbyModes = new RadioGroup(this);
     standbyModes.setOrientation(LinearLayout.HORIZONTAL);
     RadioButton infoMode = new RadioButton(this);
@@ -1982,17 +1993,27 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     photoMode.setId(View.generateViewId());
     photoMode.setText("相框模式");
     photoMode.setTextColor(Color.WHITE);
+    RadioButton artMode = new RadioButton(this);
+    artMode.setId(View.generateViewId());
+    artMode.setText("名画模式");
+    artMode.setTextColor(Color.WHITE);
     standbyModes.addView(infoMode, new RadioGroup.LayoutParams(0, dp(56), 1));
     standbyModes.addView(photoMode, new RadioGroup.LayoutParams(0, dp(56), 1));
-    standbyModes.check(prefs.getBoolean(AMBIENT_MODE_PREF, false)
-        ? photoMode.getId() : infoMode.getId());
+    standbyModes.addView(artMode, new RadioGroup.LayoutParams(0, dp(56), 1));
+    standbyModes.check(standbyMode() == AmbientView.Mode.ART ? artMode.getId()
+        : standbyMode() == AmbientView.Mode.PHOTO ? photoMode.getId() : infoMode.getId());
     standbyModes.setOnCheckedChangeListener((group, checkedId) -> {
-      prefs.edit().putBoolean(AMBIENT_MODE_PREF, checkedId == photoMode.getId()).apply();
-      if (checkedId == photoMode.getId() && ambient != null) ambient.preparePhotos();
+      String selected = checkedId == artMode.getId() ? "art"
+          : checkedId == photoMode.getId() ? "photo" : "info";
+      prefs.edit().putString(STANDBY_MODE_PREF, selected)
+          .putBoolean(AMBIENT_MODE_PREF, "photo".equals(selected)).apply();
+      if (ambient != null && "photo".equals(selected)) ambient.preparePhotos();
+      if (ambient != null && "art".equals(selected)) ambient.prepareArt();
       touch();
     });
     standby.addView(standbyModes);
-    TextView photoNote = label("相框每 5 分钟轮换 API 照片，提前后台下载；新照片未就绪时继续显示当前照片。", 12, 0xff7883ab);
+    TextView photoNote = label("相框每 5 分钟轮换 API 照片；名画每 5 分钟轮换一幅 CC0 横版名画"
+        + "（大都会与克利夫兰美术馆开放馆藏），后台抓取并缓存，断网用缓存继续。", 12, 0xff7883ab);
     standby.addView(photoNote);
     LinearLayout screen = settingsCard(panel, "自动熄屏", "一段时间没碰屏幕、也没在对话时熄屏；碰一下屏幕或说唤醒词就亮。关闭后屏幕保持常亮。");
     LinearLayout screenHeader = new LinearLayout(this);

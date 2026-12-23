@@ -74,7 +74,8 @@ final class AmbientView extends FrameLayout {
 
   enum Mode {
     INFO,
-    PHOTO
+    PHOTO,
+    ART
   }
 
   Mode mode = Mode.INFO;
@@ -106,6 +107,8 @@ final class AmbientView extends FrameLayout {
   private final TextView wakeText;
   private final ImageView photoA, photoB, photoFallback;
   private final TextView photoEmpty;
+  private final FrameLayout artCaption;
+  private final TextView artTitle, artMeta, artStory;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final Runnable clockTick =
@@ -129,7 +132,7 @@ final class AmbientView extends FrameLayout {
       };
   private final Runnable photoTick =
       this::advancePhotoIfReady;
-  private final Runnable photoRetry = this::prefetchPhoto;
+  private final Runnable photoRetry = this::prefetchCurrent;
   private final Runnable bgTick =
       new Runnable() {
         public void run() {
@@ -173,6 +176,10 @@ final class AmbientView extends FrameLayout {
   private long lastWeatherFetchMs, lastNewsFetchMs;
 
   private RemotePhotoRepository remotePhotos;
+  private ArtRepository artRepository;
+  private boolean artPrepared;
+  private Mode frontMode, pendingMode;
+  private ArtRepository.Artwork pendingArtwork;
   private Call photoCall;
   private boolean photoLoading;
   private boolean photoPrepared, fallbackLoading;
@@ -207,6 +214,7 @@ final class AmbientView extends FrameLayout {
   AmbientView(Context context) {
     super(context);
     remotePhotos = RemotePhotoRepository.forApp(new File(context.getFilesDir(), "photo-frame"));
+    artRepository = new ArtRepository(new File(context.getFilesDir(), "art-mode"));
     setBackgroundColor(0xff050813);
     setVisibility(GONE);
 
@@ -514,6 +522,57 @@ final class AmbientView extends FrameLayout {
     FrameLayout.LayoutParams clockParams =
         new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
     photoLayer.addView(photoClockBlock, clockParams);
+    // Art-mode caption (user-approved mock, 2026-12-23): bottom gradient band,
+    // gold rule, then title / artist·year / one story line. No museum credit
+    // at bottom right and nothing after the year — both deleted by the user.
+    artCaption = new FrameLayout(context);
+    artCaption.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        new int[] {0x00000000, 0x59000000, 0xa6000000, 0xd6000000}));
+    artCaption.setVisibility(GONE);
+    LinearLayout captionRow = new LinearLayout(context);
+    captionRow.setOrientation(LinearLayout.HORIZONTAL);
+    captionRow.setGravity(Gravity.BOTTOM);
+    captionRow.setPadding(dp(36), 0, dp(36), dp(28));
+    View goldRule = new View(context);
+    goldRule.setBackgroundColor(0xffc9a227);
+    LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(dp(3), dp(73));
+    ruleParams.rightMargin = dp(16);
+    captionRow.addView(goldRule, ruleParams);
+    LinearLayout captionTexts = new LinearLayout(context);
+    captionTexts.setOrientation(LinearLayout.VERTICAL);
+    artTitle = text("", 32, 0xfffffcf5);
+    artTitle.setTypeface(Typeface.create("serif", Typeface.BOLD));
+    artTitle.setSingleLine(true);
+    artTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    captionTexts.addView(artTitle, new LinearLayout.LayoutParams(-1, -2));
+    artMeta = text("", 15, 0xffdcd6c8);
+    artMeta.setSingleLine(true);
+    captionTexts.addView(artMeta, new LinearLayout.LayoutParams(-1, -2));
+    artStory = text("", 16, 0xfff0ece2);
+    artStory.setSingleLine(true);
+    artStory.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    captionTexts.addView(artStory, new LinearLayout.LayoutParams(-1, -2));
+    captionRow.addView(captionTexts, new LinearLayout.LayoutParams(0, -2, 1));
+    artCaption.addView(captionRow,
+        new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+    photoLayer.addView(artCaption,
+        new FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM));
+  }
+
+  private void showArtCaption(ArtRepository.Artwork artwork) {
+    if (artwork == null) {
+      artCaption.setVisibility(GONE);
+      return;
+    }
+    ArtStories.Caption zh = ArtStories.forArtwork(artwork);
+    artTitle.setText(zh != null ? zh.titleZh : artwork.title);
+    String artist = zh != null ? zh.artistZh : artwork.artist;
+    artMeta.setText(artist == null || artist.isEmpty()
+        ? artwork.year : artist + " · " + artwork.year);
+    artStory.setText(zh != null ? zh.storyZh : "");
+    artStory.setVisibility(zh != null && !zh.storyZh.isEmpty() ? VISIBLE : GONE);
+    artCaption.setVisibility(VISIBLE);
+    artCaption.bringToFront();
   }
 
   @Override
@@ -536,6 +595,10 @@ final class AmbientView extends FrameLayout {
         (FrameLayout.LayoutParams) photoTopGradient.getLayoutParams();
     gradient.height = Math.round(height * 0.35f);
     photoTopGradient.setLayoutParams(gradient);
+    FrameLayout.LayoutParams caption =
+        (FrameLayout.LayoutParams) artCaption.getLayoutParams();
+    caption.height = Math.round(height * 0.35f);
+    artCaption.setLayoutParams(caption);
   }
 
   private ImageView photoImage(Context context) {
@@ -614,7 +677,7 @@ final class AmbientView extends FrameLayout {
       startBackground();
       refreshData();
     } else {
-      enterPhotoMode();
+      enterPhotoMode(mode);
     }
   }
 
@@ -674,28 +737,69 @@ final class AmbientView extends FrameLayout {
           photoDueAt = SystemClock.elapsedRealtime() + PHOTO_MS;
           photoEmpty.setVisibility(GONE);
           clearPhotoFallback();
+          frontMode = Mode.PHOTO;
           if (isShowing() && mode == Mode.PHOTO) ui.postDelayed(photoTick, PHOTO_MS);
         } else if (cached != null) cached.recycle();
-        prefetchPhoto();
+        prefetchCurrent();
       });
     }, "photo-cache").start();
   }
 
+  /**
+   * Art-mode twin of {@link #preparePhotos()}: warm the catalog (Cleveland
+   * full pass on first run, Met sync in the background) and prefetch the
+   * first painting before standby, so entering art mode shows art at once.
+   */
+  void prepareArt() {
+    if (pendingPhoto != null && pendingMode == Mode.PHOTO) {
+      pendingPhoto.recycle();
+      pendingPhoto = null;
+      pendingMode = null;
+      if (pendingPhotoFile != null) remotePhotos.discard(pendingPhotoFile);
+      pendingPhotoFile = null;
+    }
+    if (artPrepared) {
+      prefetchArt();
+      return;
+    }
+    artPrepared = true;
+    prefetchArt();
+  }
+
   /** Cached/API photos replace the temporary scenic background only when fully ready. */
-  boolean enterPhotoMode() {
-    mode = Mode.PHOTO;
+  boolean enterPhotoMode(Mode selectedMode) {
+    mode = selectedMode;
     bgLayer.setVisibility(GONE);
     infoLayer.setVisibility(GONE);
     wakeBar.setVisibility(GONE);
     photoLayer.setVisibility(VISIBLE);
-    showPhotoDownloadProgress();
+    boolean art = mode == Mode.ART;
+    photoClockBlock.setVisibility(art ? GONE : VISIBLE);
+    photoTopGradient.setVisibility(art ? GONE : VISIBLE);
+    if (!art) artCaption.setVisibility(GONE);
+    if (frontBitmap != null && frontMode != mode) {
+      // The front image belongs to the other frame mode; do not show a
+      // photo under an art caption or a painting under the clock.
+      finishPhotoTransition();
+      photoA.setImageBitmap(null);
+      photoB.setImageBitmap(null);
+      frontBitmap.recycle();
+      frontBitmap = null;
+      frontMode = null;
+      photoDueAt = 0;
+    }
+    if (art) {
+      if (frontBitmap == null) photoEmpty.setText("正在抓取 CC0 名画…");
+    } else {
+      showPhotoDownloadProgress();
+    }
     photoEmpty.setVisibility(frontBitmap == null ? VISIBLE : GONE);
     if (frontBitmap == null) loadPhotoFallback();
-    preparePhotos();
+    if (art) prepareArt(); else preparePhotos();
     advancePhotoIfReady();
     if (frontBitmap != null) {
       ui.postDelayed(photoTick, Math.max(0, photoDueAt - SystemClock.elapsedRealtime()));
-      prefetchPhoto();
+      prefetchCurrent();
       return true;
     }
     return false;
@@ -1399,12 +1503,70 @@ final class AmbientView extends FrameLayout {
     photoCall = null;
     photoLoading = false;
     photoPrepared = false;
+    artPrepared = false;
+    pendingArtwork = null;
+    pendingMode = null;
     ui.removeCallbacks(photoTick);
     ui.removeCallbacks(photoRetry);
     if (pendingPhoto != null) pendingPhoto.recycle();
     pendingPhoto = null;
     if (pendingPhotoFile != null) remotePhotos.discard(pendingPhotoFile);
     pendingPhotoFile = null;
+  }
+
+  private void prefetchCurrent() {
+    if (pendingPhoto != null && pendingMode != mode && mode != Mode.INFO) {
+      // Prefetched for the other frame mode before the user switched.
+      pendingPhoto.recycle();
+      pendingPhoto = null;
+      pendingArtwork = null;
+      pendingMode = null;
+      if (pendingPhotoFile != null) remotePhotos.discard(pendingPhotoFile);
+      pendingPhotoFile = null;
+    }
+    if (mode == Mode.ART) prefetchArt();
+    else prefetchPhoto();
+  }
+
+  private void prefetchArt() {
+    if (!artPrepared || photoLoading || pendingPhoto != null) return;
+    ui.removeCallbacks(photoRetry);
+    final int generation = photoGeneration;
+    photoLoading = true;
+    new Thread(() -> {
+      Bitmap decoded = null;
+      ArtRepository.Artwork artwork = null;
+      try {
+        ArtRepository.Downloaded downloaded = artRepository.nextArtwork();
+        if (downloaded != null) {
+          decoded = decodeSampled(downloaded.file);
+          if (decoded != null) artwork = downloaded.artwork;
+        }
+      } catch (RuntimeException e) {
+        Log.w("ArtFrame", "Art fetch failed", e);
+      }
+      final Bitmap bitmap = decoded;
+      final ArtRepository.Artwork ready = artwork;
+      ui.post(() -> {
+        if (generation != photoGeneration) {
+          if (bitmap != null) bitmap.recycle();
+          return;
+        }
+        photoLoading = false;
+        if (bitmap == null) {
+          if (frontBitmap == null && mode == Mode.ART) {
+            photoEmpty.setText("名画抓取失败，正在自动重试…");
+            photoEmpty.setVisibility(VISIBLE);
+          }
+          ui.postDelayed(photoRetry, PHOTO_RETRY_MS);
+          return;
+        }
+        pendingPhoto = bitmap;
+        pendingMode = Mode.ART;
+        pendingArtwork = ready;
+        advancePhotoIfReady();
+      });
+    }, "art-download").start();
   }
 
   private void prefetchPhoto() {
@@ -1456,26 +1618,31 @@ final class AmbientView extends FrameLayout {
         }
         pendingPhoto = bitmap;
         pendingPhotoFile = file;
+        pendingMode = Mode.PHOTO;
+        pendingArtwork = null;
         advancePhotoIfReady();
       });
     }, "photo-download").start();
   }
 
   private void advancePhotoIfReady() {
-    if (!isShowing() || mode != Mode.PHOTO) return;
+    if (!isShowing() || mode == Mode.INFO) return;
     long remaining = photoDueAt - SystemClock.elapsedRealtime();
     if (frontBitmap != null && remaining > 0) {
       ui.removeCallbacks(photoTick);
       ui.postDelayed(photoTick, remaining);
       return;
     }
-    if (pendingPhoto == null) {
+    if (pendingPhoto == null || pendingMode != mode) {
       // The deadline does not trigger a second request or clear the current image.
       // An in-flight request switches the image when it eventually succeeds.
       return;
     }
     Bitmap bitmap = pendingPhoto;
     pendingPhoto = null;
+    ArtRepository.Artwork artwork = pendingArtwork;
+    pendingArtwork = null;
+    pendingMode = null;
     if (pendingPhotoFile != null) {
       if (!remotePhotos.promote(pendingPhotoFile)) remotePhotos.discard(pendingPhotoFile);
       pendingPhotoFile = null;
@@ -1492,9 +1659,15 @@ final class AmbientView extends FrameLayout {
     incoming.bringToFront();
     photoEmpty.setVisibility(GONE);
     clearPhotoFallback();
-    photoTopGradient.bringToFront();
-    photoClockBlock.bringToFront();
+    if (mode == Mode.ART) {
+      showArtCaption(artwork);
+    } else {
+      artCaption.setVisibility(GONE);
+      photoTopGradient.bringToFront();
+      photoClockBlock.bringToFront();
+    }
     frontBitmap = bitmap;
+    frontMode = mode;
     frontIsA = !frontIsA;
     if (old != null) {
       incoming.animate().alpha(1f).setDuration(FADE_MS).withEndAction(() -> {
@@ -1514,7 +1687,7 @@ final class AmbientView extends FrameLayout {
     ui.removeCallbacks(photoTick);
     ui.postDelayed(photoTick, PHOTO_MS);
     // Start now, while this image is being displayed, rather than at the deadline.
-    prefetchPhoto();
+    prefetchCurrent();
   }
 
   private void finishPhotoTransition() {
