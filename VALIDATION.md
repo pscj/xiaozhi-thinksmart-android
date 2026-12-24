@@ -1,5 +1,12 @@
 # 验证记录
 
+## 2026-12-23 水族馆待机模式
+
+- `./gradlew --offline assembleDebug testDebugUnitTest lintDebug` 通过。149 个 JVM 测试通过，Lint 报告 0 个错误、22 个警告。新增测试覆盖随机鱼群和水草、网格索引、横竖屏游动范围与转弯连续性。
+- 使用独立的临时 ARM64 构建在 Android 11 模拟器查看设置与多次预览。交付包按原项目配置使用 `armeabi-v7a`，与设备旧包签名一致，已在 192.168.1.144 的 Android 8.1 设备保留数据覆盖安装，并将待机模式从信息屏切换到水族馆。
+- 真机点击「立即预览水族馆」后显示完整画面，轻触后 SurfaceView 消失，保持空闲后再次自动进入。两次场景的鱼群与前景水草发生变化。SurfaceFlinger 稳态采样约 30 帧/秒，切换后有一次采样约 19 帧/秒。未测试真人语音唤醒或长时间运行的温升。
+- 本次真机截图和录屏位于 `app/build/verification/aquarium-preview.png`、`app/build/verification/aquarium-standby.png` 和 `app/build/verification/aquarium.mp4`。
+
 ## 2026-11-16 首次相框黑底与后台下载
 
 - 只读观察到设备正在下载：同一个临时文件从约 2.3 MB 增长至 4.9 MB，随后生成约 9.2 MB 的 `current-image` 并开始预下载下一张。反馈发生在首张原图下载等待期间，未观察到该请求失败。

@@ -81,21 +81,20 @@ public class MainActivity extends Activity implements VoiceService.Listener {
   private PendingIndicator pendingIndicator;
   private BackdropView backdrop;
   private AmbientView ambient;
+  private boolean aquariumPreview;
   private EditText input;
   private static final long AMBIENT_IDLE_MS = 60_000L;
   private static final long BLACK_RECHECK_MS = 30_000L;
-  private static final String AMBIENT_MODE_PREF = "ambientMode";
-  private static final String STANDBY_MODE_PREF = "standbyMode";
+  private static final String AMBIENT_MODE_PREF = "standbyMode";
 
-  /** Selected standby mode; falls back to the pre-art-mode boolean pref. */
   private AmbientView.Mode standbyMode() {
-    String saved = prefs.getString(STANDBY_MODE_PREF, null);
-    if ("art".equals(saved)) return AmbientView.Mode.ART;
-    if ("photo".equals(saved)) return AmbientView.Mode.PHOTO;
-    if ("info".equals(saved)) return AmbientView.Mode.INFO;
-    return prefs.getBoolean(AMBIENT_MODE_PREF, false)
+    // Earlier versions stored true for the photo frame, false for the information screen.
+    String selected = prefs.getString(AMBIENT_MODE_PREF, null);
+    if (selected == null) return prefs.getBoolean("ambientMode", false)
         ? AmbientView.Mode.PHOTO : AmbientView.Mode.INFO;
+    return AmbientView.Mode.fromName(selected);
   }
+
   private String rendered = "";
   private Boolean lastConversationStyle, lastAbortStyle;
   private int lastModelLogo = -1;
@@ -213,7 +212,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
    * row gone) does not re-arm, because its loop re-arms only when shown.
    */
   private void applyCoverAnimationHold() {
-    boolean covered = countdownShowing || alarmShowing;
+    boolean covered = countdownShowing || alarmShowing || (ambient != null && ambient.isShowing());
     if (orb != null) orb.setAnimationHeld(covered);
     if (pendingIndicator != null) pendingIndicator.setAnimationHeld(covered);
   }
@@ -269,12 +268,13 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         && !black
         && !alarmShowing
         && !countdownShowing
-        && idleMs >= AMBIENT_IDLE_MS) {
+        && (aquariumPreview || idleMs >= AMBIENT_IDLE_MS)) {
       if (!ambient.isShowing()) {
         ambient.show(standbyMode());
+        applyCoverAnimationHold();
       }
     } else if (ambient.isShowing()) {
-      ambient.hide();
+      hideAmbient();
     }
   }
 
@@ -1137,7 +1137,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
       countdownShowing = true;
       countdownLayer.setVisibility(View.VISIBLE);
       countdownLayer.bringToFront();
-      if (ambient != null && ambient.isShowing()) ambient.hide();
+      if (ambient != null && ambient.isShowing()) hideAmbient();
     }
     applyCoverAnimationHold();
   }
@@ -1626,9 +1626,16 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     super.onBackPressed();
   }
 
+  private void hideAmbient() {
+    aquariumPreview = false;
+    ambient.hide();
+    applyCoverAnimationHold();
+  }
+
   private void touch() {
     lastInteraction = SystemClock.elapsedRealtime();
-    if (ambient != null && ambient.isShowing()) ambient.hide();
+    aquariumPreview = false;
+    if (ambient != null && ambient.isShowing()) hideAmbient();
     if (black) setBlack(false);
   }
 
@@ -1636,7 +1643,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     if (black == value) return;
     black = value;
     if (value) blackForSleep = inSleepWindowNow();
-    if (value && ambient != null && ambient.isShowing()) ambient.hide();
+    if (value && ambient != null && ambient.isShowing()) hideAmbient();
     curtain.setVisibility(value ? View.VISIBLE : View.GONE);
     orb.setVisibility(value ? View.INVISIBLE : View.VISIBLE);
     applyBrightness();
@@ -1652,7 +1659,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
   @Override
   public boolean dispatchTouchEvent(MotionEvent event) {
     if (event.getAction() == MotionEvent.ACTION_DOWN) {
-      if (black) {
+      if (black || (ambient != null && ambient.isShowing() && ambient.mode == AmbientView.Mode.AQUARIUM)) {
         restoringTouch = true;
         touch();
         return true;
@@ -1773,7 +1780,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
   @Override
   protected void onStop() {
     cancelHold();
-    if (ambient != null) ambient.hide();
+    if (ambient != null) hideAmbient();
     visible = false;
     ui.removeCallbacks(tick);
     if (service != null) service.detach();
@@ -1982,39 +1989,45 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     brightnessRowParams.topMargin = dp(8);
     bright.addView(brightnessRow, brightnessRowParams);
     LinearLayout standby = settingsCard(panel, "待机显示模式",
-        "空闲 1 分钟后进入所选模式；触摸屏幕或说唤醒词可返回。各模式不会自动切换。");
+        "空闲 1 分钟后进入所选模式，触摸屏幕或说唤醒词可返回。");
     RadioGroup standbyModes = new RadioGroup(this);
-    standbyModes.setOrientation(LinearLayout.HORIZONTAL);
-    RadioButton infoMode = new RadioButton(this);
-    infoMode.setId(View.generateViewId());
-    infoMode.setText("信息屏模式");
-    infoMode.setTextColor(Color.WHITE);
-    RadioButton photoMode = new RadioButton(this);
-    photoMode.setId(View.generateViewId());
-    photoMode.setText("相框模式");
-    photoMode.setTextColor(Color.WHITE);
-    RadioButton artMode = new RadioButton(this);
-    artMode.setId(View.generateViewId());
-    artMode.setText("名画模式");
-    artMode.setTextColor(Color.WHITE);
-    standbyModes.addView(infoMode, new RadioGroup.LayoutParams(0, dp(56), 1));
-    standbyModes.addView(photoMode, new RadioGroup.LayoutParams(0, dp(56), 1));
-    standbyModes.addView(artMode, new RadioGroup.LayoutParams(0, dp(56), 1));
-    standbyModes.check(standbyMode() == AmbientView.Mode.ART ? artMode.getId()
-        : standbyMode() == AmbientView.Mode.PHOTO ? photoMode.getId() : infoMode.getId());
-    standbyModes.setOnCheckedChangeListener((group, checkedId) -> {
-      String selected = checkedId == artMode.getId() ? "art"
-          : checkedId == photoMode.getId() ? "photo" : "info";
-      prefs.edit().putString(STANDBY_MODE_PREF, selected)
-          .putBoolean(AMBIENT_MODE_PREF, "photo".equals(selected)).apply();
-      if (ambient != null && "photo".equals(selected)) ambient.preparePhotos();
-      if (ambient != null && "art".equals(selected)) ambient.prepareArt();
-      touch();
-    });
+    boolean compact = getResources().getConfiguration().screenWidthDp < 520;
+    standbyModes.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+    for (AmbientView.Mode mode : AmbientView.Mode.values()) {
+      RadioButton option = new RadioButton(this);
+      option.setId(View.generateViewId());
+      option.setTag(mode);
+      option.setText(mode.title);
+      option.setTextColor(Color.WHITE);
+      standbyModes.addView(option, compact ? new RadioGroup.LayoutParams(-1, dp(48))
+          : new RadioGroup.LayoutParams(0, dp(56), 1));
+      if (mode == standbyMode()) standbyModes.check(option.getId());
+    }
     standby.addView(standbyModes);
     TextView photoNote = label("相框每 5 分钟轮换 API 照片；名画每 5 分钟轮换一幅 CC0 横版名画"
         + "（大都会与克利夫兰美术馆开放馆藏），后台抓取并缓存，断网用缓存继续。", 12, 0xff7883ab);
     standby.addView(photoNote);
+    boolean[] previewAquarium = {false};
+    Button preview = button("立即预览水族馆", () -> {
+      previewAquarium[0] = true;
+      sheet.dismiss();
+    });
+    standby.addView(preview);
+    Runnable updateStandbyOptions = () -> {
+      photoNote.setVisibility((standbyMode() == AmbientView.Mode.PHOTO || standbyMode() == AmbientView.Mode.ART) ? View.VISIBLE : View.GONE);
+      preview.setVisibility(standbyMode() == AmbientView.Mode.AQUARIUM ? View.VISIBLE : View.GONE);
+    };
+    updateStandbyOptions.run();
+    standbyModes.setOnCheckedChangeListener((group, checkedId) -> {
+      if (checkedId == View.NO_ID) return;
+      AmbientView.Mode mode = (AmbientView.Mode) group.findViewById(checkedId).getTag();
+      prefs.edit().putString(AMBIENT_MODE_PREF, mode.name().toLowerCase(java.util.Locale.ROOT))
+          .putBoolean("ambientMode", mode == AmbientView.Mode.PHOTO).apply();
+      if (mode == AmbientView.Mode.ART && ambient != null) ambient.prepareArt();
+      if (mode == AmbientView.Mode.PHOTO && ambient != null) ambient.preparePhotos();
+      updateStandbyOptions.run();
+      touch();
+    });
     LinearLayout screen = settingsCard(panel, "自动熄屏", "一段时间没碰屏幕、也没在对话时熄屏；碰一下屏幕或说唤醒词就亮。关闭后屏幕保持常亮。");
     LinearLayout screenHeader = new LinearLayout(this);
     screenHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -2298,6 +2311,11 @@ public class MainActivity extends Activity implements VoiceService.Listener {
           settingsDialog = null;
           overlayOpen = false;
           touch();
+          if (previewAquarium[0] && visible) {
+            aquariumPreview = true;
+            updateAmbient(SystemClock.elapsedRealtime());
+            if (!ambient.isShowing()) aquariumPreview = false;
+          }
         });
     sheet.show();
     applyNavigationVisibility(sheet.getWindow());

@@ -46,11 +46,10 @@ import java.util.function.Supplier;
 import okhttp3.Call;
 
 /**
- * The ambient (standby) face: an information screen that takes over the kiosk when nothing is
- * happening, and a photo frame behind it.
+ * Standby display with information, photo frame, art and aquarium modes.
  *
  * <p>MainActivity owns the when: it shows this view after 60 s with no conversation and no
- * touch, using the selected info or photo mode, and hides it on any touch or wake-word hit
+ * touch, using the selected mode, and hides it on any touch or wake-word hit
  * (activity-level dispatchTouchEvent and the snapshot flow both funnel into its touch()). This
  * view only renders and never touches the voice path — the wake word keeps running in
  * VoiceService whatever is on screen, and hiding is purely visual.
@@ -73,10 +72,24 @@ import okhttp3.Call;
 final class AmbientView extends FrameLayout {
 
   enum Mode {
-    INFO,
-    PHOTO,
-    ART
+    INFO("信息屏模式"),
+    PHOTO("相框模式"),
+    ART("名画模式"),
+    AQUARIUM("水族馆模式");
+
+    final String title;
+
+    Mode(String title) {
+      this.title = title;
+    }
+
+    static Mode fromName(String name) {
+      for (Mode mode : values()) if (mode.name().equalsIgnoreCase(name)) return mode;
+      return INFO;
+    }
   }
+
+  private AquariumView aquarium;
 
   Mode mode = Mode.INFO;
 
@@ -666,10 +679,15 @@ final class AmbientView extends FrameLayout {
     mode = selectedMode;
     boolean info = mode == Mode.INFO;
     bgLayer.setVisibility(info ? VISIBLE : GONE);
-    photoLayer.setVisibility(info ? GONE : VISIBLE);
+    photoLayer.setVisibility((mode == Mode.PHOTO || mode == Mode.ART) ? VISIBLE : GONE);
     infoLayer.setVisibility(info ? VISIBLE : GONE);
     wakeBar.setVisibility(info ? VISIBLE : GONE);
     setVisibility(VISIBLE);
+    if (mode == Mode.AQUARIUM) {
+      aquarium = new AquariumView(getContext());
+      addView(aquarium, new FrameLayout.LayoutParams(-1, -1));
+      return;
+    }
     renderClock();
     ui.removeCallbacks(clockTick);
     ui.postDelayed(clockTick, 1000);
@@ -687,6 +705,10 @@ final class AmbientView extends FrameLayout {
   void hide() {
     if (!isShowing()) return;
     setVisibility(GONE);
+    if (aquarium != null) {
+      removeView(aquarium);
+      aquarium = null;
+    }
     ui.removeCallbacks(clockTick);
     ui.removeCallbacks(shiftTick);
     ui.removeCallbacks(photoTick);
