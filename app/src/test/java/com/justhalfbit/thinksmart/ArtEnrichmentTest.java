@@ -1,129 +1,81 @@
 package com.justhalfbit.thinksmart;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.*;
 
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
-/**
- * Automatic Chinese-caption enrichment rules: a Wikidata candidate counts as
- * the same painting only on strong evidence, zh labels prefer simplified
- * variants, and the story line is the summary's first sentence, capped.
- * Fixtures mirror live API shapes checked 2026-12-24 (The Harvesters,
- * Twilight in the Wilderness, Water Lilies).
- */
 public class ArtEnrichmentTest {
+  @Rule public TemporaryFolder tmp = new TemporaryFolder();
+  private final List<String> requests = new ArrayList<>();
+  private final ArtRepository.Artwork art =
+      new ArtRepository.Artwork("cle-95283", "The Oak Tree", "Rousseau", "", "");
 
-  private static ArtRepository.Artwork artwork(
-      String title, String artist, String year, String accession) {
-    return new ArtRepository.Artwork("met-1", title, artist, year,
-        "https://example.org/x.jpg", accession);
+  private ArtEnrichment loader(String... responses) {
+    File directory = tmp.getRoot();
+    return new ArtEnrichment(directory, new OkHttpClient.Builder().addInterceptor(chain -> {
+      String body = responses[requests.size()];
+      requests.add(chain.request().url().toString());
+      return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+          .code(body == null ? 503 : 200).message("fixture")
+          .body(ResponseBody.create(null, body == null ? "" : body)).build();
+    }).build());
   }
 
-  private static JSONObject entity(String claimsJson) throws Exception {
-    return new JSONObject("{\"claims\":" + claimsJson + "}");
+  private String translated(String text) {
+    return "[[[\"" + text + "\"]]]";
   }
 
-  private static String timeClaim(String property, String time) {
-    return "\"" + property + "\":[{\"mainsnak\":{\"datavalue\":"
-        + "{\"value\":{\"time\":\"" + time + "\"},\"type\":\"time\"}}}]";
+  @Test public void translatesMuseumTextAndReusesDiskCache() {
+    ArtEnrichment e = loader(translated("橡树"), translated("卢梭"),
+        "{\"data\":{\"id\":95283,\"description\":\"An oak.\"}}",
+        "[[[\"一棵橡树。\"],[\"下一句。\"]]]");
+    assertTrue(e.load(art));
+    assertTrue(requests.get(0).contains("translate.googleapis.com"));
+    assertTrue(requests.get(2).endsWith("/artworks/95283"));
+    ArtEnrichment restarted = loader();
+    assertTrue(restarted.load(art));
+    assertEquals("橡树", restarted.captionFor(art).titleZh);
+    assertEquals("一棵橡树。", restarted.captionFor(art).storyZh);
+    assertEquals(4, requests.size());
   }
 
-  private static String stringClaim(String property, String value) {
-    return "\"" + property + "\":[{\"mainsnak\":{\"datavalue\":"
-        + "{\"value\":\"" + value + "\",\"type\":\"string\"}}}]";
+  @Test public void retriesOnlyMissingFieldsAndRejectsOtherPainting() {
+    ArtEnrichment e = loader(null, translated("卢梭"), "{\"data\":{\"id\":777}}",
+        translated("橡树"), "{\"data\":{\"id\":95283,\"technique\":\"Oil\"}}", translated("油画"));
+    assertFalse(e.load(art));
+    assertEquals("卢梭", e.captionFor(art).artistZh);
+    assertEquals("", e.captionFor(art).storyZh);
+    assertTrue(e.load(art));
+    assertEquals("油画 · 克利夫兰艺术博物馆藏", e.captionFor(art).storyZh);
+    assertEquals(6, requests.size());
   }
 
-  @Test
-  public void accessionInDescriptionIsStrongMatch() throws Exception {
-    // Cleveland shape: description carries the accession number.
-    assertTrue(ArtEnrichment.strongMatch(
-        artwork("Twilight in the Wilderness", "Frederic Edwin Church", "1860", "1965.233"),
-        "Twilight in the Wilderness",
-        "painting by Frederic Edwin Church (American, 1826-1900) (1965.233)",
-        entity("{}")));
+  @Test public void metCatalogKeepsMediumAndSkipsDetailCall() throws Exception {
+    ArtRepository.Artwork met = ArtRepository.parseMetObject(new JSONObject(
+        "{\"objectID\":12136,\"title\":\"Buildings\",\"isPublicDomain\":true,"
+        + "\"primaryImageSmall\":\"url\",\"medium\":\"Oil on wood\",\"dimensions\":\"26 x 35 cm\"}"));
+    assertNotNull(met);
+    met = ArtRepository.Artwork.fromJson(met.toJson());
+    ArtEnrichment e = loader(translated("建筑"), translated("木板油画 · 26 x 35 厘米"));
+    assertTrue(e.load(met));
+    assertTrue(e.captionFor(met).storyZh.endsWith("大都会艺术博物馆藏"));
+    assertEquals(2, requests.size());
   }
 
-  @Test
-  public void inventoryClaimIsStrongMatch() throws Exception {
-    assertTrue(ArtEnrichment.strongMatch(
-        artwork("The Harvesters", "Pieter Bruegel the Elder", "1565", "19.164"),
-        "The Harvesters", "painting by Pieter Bruegel the Elder",
-        entity("{" + stringClaim("P217", "19.164") + "}")));
-  }
-
-  @Test
-  public void titleArtistAndInceptionYearMatch() throws Exception {
-    assertTrue(ArtEnrichment.strongMatch(
-        artwork("The Harvesters", "Pieter Bruegel the Elder", "1565", ""),
-        "The Harvesters", "painting by Pieter Bruegel the Elder",
-        entity("{" + timeClaim("P571", "+1565-00-00T00:00:00Z") + "}")));
-  }
-
-  @Test
-  public void sameTitleOtherArtistRejected() throws Exception {
-    assertFalse(ArtEnrichment.strongMatch(
-        artwork("The Harvesters", "Pieter Bruegel the Elder", "1565", ""),
-        "The Harvesters", "painting by Léon Augustin Lhermitte",
-        entity("{" + timeClaim("P571", "+1565-00-00T00:00:00Z") + "}")));
-  }
-
-  @Test
-  public void seriesEntryWithoutYearRejected() throws Exception {
-    // "series of approximately 250 paintings by Claude Monet" must not
-    // caption one specific 1906 canvas.
-    assertFalse(ArtEnrichment.strongMatch(
-        artwork("Water Lilies", "Claude Monet", "1906", ""),
-        "Water Lilies", "series of approximately 250 paintings by Claude Monet",
-        entity("{}")));
-  }
-
-  @Test
-  public void filmAndSongRejected() throws Exception {
-    assertFalse(ArtEnrichment.strongMatch(
-        artwork("Water Lilies", "Claude Monet", "1906", ""),
-        "Water Lilies", "2007 French drama film directed by Céline Sciamma",
-        entity("{}")));
-  }
-
-  @Test
-  public void wrongYearRejected() throws Exception {
-    assertFalse(ArtEnrichment.strongMatch(
-        artwork("Water Lilies", "Claude Monet", "1906", ""),
-        "Water Lilies", "1919 painting by Claude Monet",
-        entity("{" + timeClaim("P571", "+1919-00-00T00:00:00Z") + "}")));
-  }
-
-  @Test
-  public void zhLabelPrefersSimplified() throws Exception {
-    JSONObject labels = new JSONObject(
-        "{\"zh\":{\"value\":\"收穫者\"},\"zh-cn\":{\"value\":\"收割者\"},"
-        + "\"en\":{\"value\":\"The Harvesters\"}}");
-    assertEquals("收割者", ArtEnrichment.zhLabel(labels));
-    assertEquals("", ArtEnrichment.zhLabel(
-        new JSONObject("{\"en\":{\"value\":\"The Harvesters\"}}")));
-    assertEquals("", ArtEnrichment.zhLabel(null));
-  }
-
-  @Test
-  public void firstSentenceCapped() {
-    assertEquals("《星夜》是梵高在圣雷米精神病院期间创作的油画。",
-        ArtEnrichment.firstSentence(
-            "《星夜》是梵高在圣雷米精神病院期间创作的油画。这幅画描绘了夜空。"));
-    String longText = "这是一句非常长的摘要文字".repeat(10) + "。";
-    String out = ArtEnrichment.firstSentence(longText);
-    assertEquals(ArtEnrichment.STORY_MAX_CHARS + 1, out.length());
-    assertTrue(out.endsWith("…"));
-    assertEquals("", ArtEnrichment.firstSentence(""));
-    assertEquals("", ArtEnrichment.firstSentence(null));
-  }
-
-  @Test
-  public void surnameExtraction() {
-    assertEquals("bruegel", ArtEnrichment.surnameOf("Pieter Bruegel the Elder"));
-    assertEquals("church", ArtEnrichment.surnameOf("Frederic Edwin Church"));
-    assertEquals("monet", ArtEnrichment.surnameOf("Claude Monet"));
+  @Test public void missingFieldsAndMarkup() throws Exception {
+    JSONObject o = new JSONObject("{\"did_you_know\":null,\"description\":\"<p>A &amp; B</p>\"}");
+    assertEquals("A & B", ArtEnrichment.description(o));
+    assertEquals("", ArtEnrichment.mediumAndSize(o, true));
+    assertEquals(65, ArtEnrichment.firstSentence("长".repeat(80)).length());
   }
 }

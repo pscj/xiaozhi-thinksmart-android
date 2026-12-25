@@ -192,7 +192,7 @@ final class AmbientView extends FrameLayout {
   private ArtRepository artRepository;
   private boolean artPrepared;
   private Mode frontMode, pendingMode;
-  private ArtRepository.Artwork pendingArtwork;
+  private ArtRepository.Artwork pendingArtwork, frontArtwork;
   private Call photoCall;
   private boolean photoLoading;
   private boolean photoPrepared, fallbackLoading;
@@ -572,21 +572,34 @@ final class AmbientView extends FrameLayout {
         new FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM));
   }
 
+  private void requestArtCaption(ArtRepository.Artwork artwork, int generation, int attempt) {
+    new Thread(() -> {
+      boolean complete = artRepository.loadCaption(artwork);
+      ui.post(() -> {
+        if (generation != photoGeneration) return;
+        if (frontArtwork == artwork && mode == Mode.ART) showArtCaption(artwork);
+        if (!complete && attempt < 2) {
+          ui.postDelayed(() -> {
+            if (generation == photoGeneration && (frontArtwork == artwork || pendingArtwork == artwork)) {
+              requestArtCaption(artwork, generation, attempt + 1);
+            }
+          }, attempt == 0 ? 30_000L : 90_000L);
+        }
+      });
+    }, "art-caption").start();
+  }
+
   private void showArtCaption(ArtRepository.Artwork artwork) {
     if (artwork == null) {
       artCaption.setVisibility(GONE);
       return;
     }
-    // Manual entry, else automatic Wikidata enrichment, else English API
-    // text; each field falls back on its own (a painting may gain a Chinese
-    // story line before it has a Chinese title, and vice versa).
     ArtStories.Caption zh = artRepository.captionFor(artwork);
     artTitle.setText(zh != null && !zh.titleZh.isEmpty() ? zh.titleZh : artwork.title);
     String artist = zh != null && !zh.artistZh.isEmpty() ? zh.artistZh : artwork.artist;
     artMeta.setText(artist == null || artist.isEmpty()
         ? artwork.year : artist + " · " + artwork.year);
-    artStory.setText(zh != null ? zh.storyZh : "");
-    artStory.setVisibility(zh != null && !zh.storyZh.isEmpty() ? VISIBLE : GONE);
+    artStory.setText(zh != null && !zh.storyZh.isEmpty() ? zh.storyZh : ArtEnrichment.museum(artwork));
     artCaption.setVisibility(VISIBLE);
     artCaption.bringToFront();
   }
@@ -811,10 +824,12 @@ final class AmbientView extends FrameLayout {
       frontBitmap.recycle();
       frontBitmap = null;
       frontMode = null;
+      frontArtwork = null;
       photoDueAt = 0;
     }
     if (art) {
       if (frontBitmap == null) photoEmpty.setText("正在抓取 CC0 名画…");
+      else showArtCaption(frontArtwork);
     } else {
       showPhotoDownloadProgress();
     }
@@ -1589,6 +1604,7 @@ final class AmbientView extends FrameLayout {
         pendingPhoto = bitmap;
         pendingMode = Mode.ART;
         pendingArtwork = ready;
+        requestArtCaption(ready, generation, 0);
         advancePhotoIfReady();
       });
     }, "art-download").start();
@@ -1684,6 +1700,7 @@ final class AmbientView extends FrameLayout {
     incoming.bringToFront();
     photoEmpty.setVisibility(GONE);
     clearPhotoFallback();
+    frontArtwork = artwork;
     if (mode == Mode.ART) {
       showArtCaption(artwork);
     } else {

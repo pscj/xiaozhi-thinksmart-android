@@ -58,8 +58,9 @@ final class ArtRepository {
     final String artist;
     final String year;
     final String imageUrl;
-    /** Museum accession/inventory number; verifies Wikidata matches. */
+    /** Museum accession/inventory number. */
     final String accession;
+    final String mediumAndSize;
 
     Artwork(String id, String title, String artist, String year, String imageUrl) {
       this(id, title, artist, year, imageUrl, "");
@@ -67,7 +68,13 @@ final class ArtRepository {
 
     Artwork(String id, String title, String artist, String year, String imageUrl,
             String accession) {
+      this(id, title, artist, year, imageUrl, accession, "");
+    }
+
+    Artwork(String id, String title, String artist, String year, String imageUrl,
+            String accession, String mediumAndSize) {
       this.id = id;
+      this.mediumAndSize = mediumAndSize;
       this.title = title;
       this.artist = artist;
       this.year = year;
@@ -78,13 +85,14 @@ final class ArtRepository {
     JSONObject toJson() throws JSONException {
       return new JSONObject()
           .put("id", id).put("title", title).put("artist", artist)
-          .put("year", year).put("imageUrl", imageUrl).put("accession", accession);
+          .put("year", year).put("imageUrl", imageUrl).put("accession", accession)
+          .put("mediumAndSize", mediumAndSize);
     }
 
     static Artwork fromJson(JSONObject o) {
       return new Artwork(o.optString("id"), o.optString("title"),
           o.optString("artist"), o.optString("year"), o.optString("imageUrl"),
-          o.optString("accession"));
+          o.optString("accession"), o.optString("mediumAndSize"));
     }
   }
 
@@ -126,7 +134,7 @@ final class ArtRepository {
   private List<Artwork> catalog;
   private String lastShownId;
   private boolean metSyncRunning;
-  private ArtEnrichment enrichment;
+  private final ArtEnrichment enrichment;
 
   ArtRepository(File directory) {
     this(directory, RemotePhotoRepository.createHttpClient());
@@ -135,6 +143,7 @@ final class ArtRepository {
   ArtRepository(File directory, OkHttpClient http) {
     this.directory = directory;
     this.http = http;
+    enrichment = new ArtEnrichment(directory, http);
   }
 
   private File catalogFile() {
@@ -178,36 +187,16 @@ final class ArtRepository {
       startBackgroundRefresh();
     }
     startMetSync();
-    startEnrichment();
     return new ArrayList<>(catalog);
   }
 
-  /**
-   * Caption for display: manual ArtStories entry first, then the automatic
-   * Wikidata enrichment, else null (English API text, empty story line).
-   */
   ArtStories.Caption captionFor(Artwork artwork) {
     ArtStories.Caption manual = ArtStories.forArtwork(artwork);
-    if (manual != null) return manual;
-    return enrichment().captionFor(artwork);
+    return manual != null ? manual : enrichment.captionFor(artwork);
   }
 
-  private synchronized ArtEnrichment enrichment() {
-    if (enrichment == null) enrichment = new ArtEnrichment(directory, http);
-    return enrichment;
-  }
-
-  /** Background Chinese-caption enrichment; cached-image paintings first. */
-  private void startEnrichment() {
-    List<Artwork> order = new ArrayList<>();
-    Set<String> cachedIds = new HashSet<>();
-    File[] cached = imageDir().listFiles((d, name) -> name.endsWith(".jpg"));
-    if (cached != null) {
-      for (File f : cached) cachedIds.add(f.getName().replace(".jpg", ""));
-    }
-    for (Artwork a : catalog) if (cachedIds.contains(a.id)) order.add(a);
-    for (Artwork a : catalog) if (!cachedIds.contains(a.id)) order.add(a);
-    if (!order.isEmpty()) enrichment().start(order);
+  boolean loadCaption(Artwork artwork) {
+    return ArtStories.forArtwork(artwork) != null || enrichment.load(artwork);
   }
 
   private boolean catalogStale() {
@@ -411,7 +400,7 @@ final class ArtRepository {
         o.optString("artistDisplayName").trim(),
         yearOf(o.optString("objectDate")),
         imageUrl,
-        o.optString("accessionNumber"));
+        o.optString("accessionNumber"), ArtEnrichment.mediumAndSize(o, false));
   }
 
   static boolean metLandscape(JSONObject o) {
