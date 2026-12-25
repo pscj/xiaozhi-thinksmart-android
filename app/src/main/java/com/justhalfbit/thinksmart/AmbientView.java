@@ -689,6 +689,25 @@ final class AmbientView extends FrameLayout {
 
   void show(Mode selectedMode) {
     if (isShowing()) return;
+    enterMode(selectedMode);
+  }
+
+  /**
+   * Switch the showing standby mode in place (two-finger swipe): tear down
+   * the current mode's ongoing work exactly as hide() does, then enter the
+   * new mode without ever dropping visibility.
+   */
+  void switchMode(Mode selectedMode) {
+    if (!isShowing()) {
+      show(selectedMode);
+      return;
+    }
+    if (selectedMode == mode) return;
+    leaveModeWork();
+    enterMode(selectedMode);
+  }
+
+  private void enterMode(Mode selectedMode) {
     mode = selectedMode;
     boolean info = mode == Mode.INFO;
     bgLayer.setVisibility(info ? VISIBLE : GONE);
@@ -718,6 +737,11 @@ final class AmbientView extends FrameLayout {
   void hide() {
     if (!isShowing()) return;
     setVisibility(GONE);
+    leaveModeWork();
+  }
+
+  /** Stop the current mode's ticks, scroll and aquarium; visibility untouched. */
+  private void leaveModeWork() {
     if (aquarium != null) {
       removeView(aquarium);
       aquarium = null;

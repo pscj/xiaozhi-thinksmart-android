@@ -30,6 +30,20 @@ public class MainActivity extends Activity implements VoiceService.Listener {
       overlayOpen,
       navigationVisible;
   private Runnable micHold;
+  // Two-finger standby swipe state: 0 none, 1 one finger down waiting to see
+  // if a second joins, 2 two fingers tracking, 3 decided (switched or
+  // staying), swallowing until every finger lifts.
+  private int ambientGesture;
+  private float ambientGestureStartX, ambientGestureStartY;
+  private final Runnable ambientGestureExit =
+      () -> {
+        if (ambientGesture != 1) return;
+        ambientGesture = 0;
+        // The finger is still down; swallow the rest of this gesture so it
+        // cannot click through to the conversation UI underneath.
+        restoringTouch = true;
+        touch();
+      };
   private VoiceService.Snapshot snapshot;
   private SharedPreferences prefs;
   private Dialog settingsDialog;
@@ -1656,22 +1670,110 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     else blackForSleep = false;
   }
 
+  /**
+   * How long a lone finger on the standby screen waits for a second finger
+   * before it counts as the usual tap that exits standby. Two fingers of a
+   * swipe land well inside this; a plain tap exits on lift, so only a
+   * held single finger feels the delay.
+   */
+  private static final long AMBIENT_SECOND_FINGER_MS = 220L;
+
   @Override
   public boolean dispatchTouchEvent(MotionEvent event) {
-    if (event.getAction() == MotionEvent.ACTION_DOWN) {
-      if (black || (ambient != null && ambient.isShowing() && ambient.mode == AmbientView.Mode.AQUARIUM)) {
+    if (ambientGesture != 0) return handleAmbientGesture(event);
+    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+      if (black) {
         restoringTouch = true;
         touch();
+        return true;
+      }
+      if (ambient != null && ambient.isShowing() && !alarmShowing && !countdownShowing) {
+        // Standby is up: hold the exit briefly so a two-finger swipe can
+        // switch modes instead of the first finger exiting standby.
+        ambientGesture = 1;
+        ui.postDelayed(ambientGestureExit, AMBIENT_SECOND_FINGER_MS);
         return true;
       }
       touch();
     }
     if (restoringTouch) {
-      if (event.getAction() == MotionEvent.ACTION_UP
-          || event.getAction() == MotionEvent.ACTION_CANCEL) restoringTouch = false;
+      if (event.getActionMasked() == MotionEvent.ACTION_UP
+          || event.getActionMasked() == MotionEvent.ACTION_CANCEL) restoringTouch = false;
       return true;
     }
     return super.dispatchTouchEvent(event);
+  }
+
+  /** Consume one event of an in-progress standby gesture; always handled. */
+  private boolean handleAmbientGesture(MotionEvent event) {
+    int action = event.getActionMasked();
+    if (ambientGesture == 1) {
+      if (action == MotionEvent.ACTION_POINTER_DOWN) {
+        ui.removeCallbacks(ambientGestureExit);
+        ambientGesture = 2;
+        ambientGestureStartX = centroidX(event);
+        ambientGestureStartY = centroidY(event);
+      } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        ui.removeCallbacks(ambientGestureExit);
+        ambientGesture = 0;
+        touch();
+      }
+      return true;
+    }
+    if (ambientGesture == 2) {
+      if (action == MotionEvent.ACTION_MOVE) {
+        int step = StandbySwipe.stepForSwipe(
+            centroidX(event) - ambientGestureStartX,
+            centroidY(event) - ambientGestureStartY,
+            dp(StandbySwipe.THRESHOLD_DP));
+        if (step != 0) {
+          ambientGesture = 3;
+          switchStandbyMode(step);
+        }
+      } else if (action == MotionEvent.ACTION_POINTER_UP
+          || action == MotionEvent.ACTION_UP
+          || action == MotionEvent.ACTION_CANCEL) {
+        // Fingers are leaving without a swipe: stay in standby. A swipe
+        // that was merely too short should not dump the user into the
+        // conversation; a plain single tap still exits as before.
+        ambientGesture = action == MotionEvent.ACTION_POINTER_UP ? 3 : 0;
+      }
+      return true;
+    }
+    // Decided: swallow until every finger is up, one switch per gesture.
+    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+      ambientGesture = 0;
+    }
+    return true;
+  }
+
+  private static float centroidX(MotionEvent event) {
+    float sum = 0;
+    for (int i = 0; i < event.getPointerCount(); i++) sum += event.getX(i);
+    return sum / event.getPointerCount();
+  }
+
+  private static float centroidY(MotionEvent event) {
+    float sum = 0;
+    for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
+    return sum / event.getPointerCount();
+  }
+
+  /** Step the standby mode by {@code step} (wrapping) and persist it. */
+  private void switchStandbyMode(int step) {
+    if (ambient == null || !ambient.isShowing()) return;
+    AmbientView.Mode[] modes = AmbientView.Mode.values();
+    AmbientView.Mode next =
+        modes[StandbySwipe.cycledIndex(ambient.mode.ordinal(), step, modes.length)];
+    // Same preference writes as the settings radio, so the next idle entry
+    // and the settings page agree with what the swipe picked.
+    prefs.edit().putString(AMBIENT_MODE_PREF, next.name().toLowerCase(java.util.Locale.ROOT))
+        .putBoolean("ambientMode", next == AmbientView.Mode.PHOTO).apply();
+    if (next == AmbientView.Mode.ART) ambient.prepareArt();
+    else if (next == AmbientView.Mode.PHOTO) ambient.preparePhotos();
+    ambient.switchMode(next);
+    // Deliberately not touch(): lastInteraction must stay old or the idle
+    // tick would read this as fresh interaction and hide standby again.
   }
 
   private void applyBrightness() {
