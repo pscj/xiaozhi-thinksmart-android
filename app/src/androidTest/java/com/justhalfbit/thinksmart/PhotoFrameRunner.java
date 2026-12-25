@@ -108,6 +108,45 @@ public final class PhotoFrameRunner extends Instrumentation {
       check(ready.requested.await(5, TimeUnit.SECONDS), "应提前获取待展示照片");
       await(() -> pending() != null, "成功下载的新图应等待轮换时间");
       check(front() == current, "提前下载完成不得提前轮换");
+      Bitmap nextPhoto = pending();
+      main(() -> {
+        // Simulate a slow artwork request without contacting the museum.
+        set(view, "artLoading", true);
+        view.switchMode(AmbientView.Mode.ART);
+        check(get(view, "frontBitmap") == null, "名画模式不应显示相框照片");
+        view.switchMode(AmbientView.Mode.PHOTO);
+        check(get(view, "frontBitmap") == current && !current.isRecycled(), "切回相框应立即复用原图");
+        check(get(view, "pendingPhoto") == nextPhoto && !nextPhoto.isRecycled(), "应保留已预下载的下一张");
+        check(get(view, "photoCall") == null, "已有两张照片时切回不应重新下载");
+        set(view, "artLoading", false);
+      });
+      passed++;
+
+      main(() -> {
+        view.switchMode(AmbientView.Mode.INFO);
+        Method render = AmbientView.class.getDeclaredMethod("renderNews", AmbientData.NewsFeed.class);
+        render.setAccessible(true);
+        AmbientData.NewsItem item = new AmbientData.NewsItem("新闻", "用于验证切换后自动滚动的长标题", "");
+        render.invoke(view, new AmbientData.NewsFeed("", java.util.Collections.singletonList(item), true));
+        newsTitle().layout(0, 0, 80, 40);
+        call(view, "startNewsScroll");
+        view.switchMode(AmbientView.Mode.PHOTO);
+        check((int) get(view, "newsScrollMaxLoopPx") == 0, "离开信息屏应停止滚动");
+        view.switchMode(AmbientView.Mode.INFO);
+      });
+      await(() -> {
+        boolean[] moving = new boolean[1];
+        main(() -> {
+          android.view.View title = newsTitle();
+          Field offset = title.getClass().getDeclaredField("scrollOffsetPx");
+          offset.setAccessible(true);
+          moving[0] = offset.getInt(title) > 0;
+        });
+        return moving[0];
+      }, "切回信息屏后缓存标题应继续滚动");
+      main(() -> view.switchMode(AmbientView.Mode.PHOTO));
+      passed++;
+
       File orphan = new File(directory, "download-abandoned.tmp");
       try (FileOutputStream output = new FileOutputStream(orphan)) { output.write(1); }
       source.cleanup();
@@ -235,6 +274,10 @@ public final class PhotoFrameRunner extends Instrumentation {
       if (view != null && parent[0] != null) main(() -> parent[0].removeView(view));
     }
     finish(code, result);
+  }
+
+  private android.view.View newsTitle() throws Exception {
+    return (android.view.View) ((List<?>) get(view, "newsTitleViews")).get(0);
   }
 
   private Bitmap front() throws Exception { return (Bitmap) read("frontBitmap"); }

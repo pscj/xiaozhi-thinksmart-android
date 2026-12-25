@@ -1769,8 +1769,6 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     // and the settings page agree with what the swipe picked.
     prefs.edit().putString(AMBIENT_MODE_PREF, next.name().toLowerCase(java.util.Locale.ROOT))
         .putBoolean("ambientMode", next == AmbientView.Mode.PHOTO).apply();
-    if (next == AmbientView.Mode.ART) ambient.prepareArt();
-    else if (next == AmbientView.Mode.PHOTO) ambient.preparePhotos();
     ambient.switchMode(next);
     // Deliberately not touch(): lastInteraction must stay old or the idle
     // tick would read this as fresh interaction and hide standby again.

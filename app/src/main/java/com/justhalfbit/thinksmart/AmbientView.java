@@ -190,8 +190,12 @@ final class AmbientView extends FrameLayout {
 
   private RemotePhotoRepository remotePhotos;
   private ArtRepository artRepository;
-  private boolean artPrepared;
-  private Mode frontMode, pendingMode;
+  private boolean artLoading;
+  private Bitmap pendingArt;
+  private Mode frontMode;
+  // Keep the sampled photo and its rotation deadline while art owns the image views.
+  private Bitmap savedPhoto;
+  private long savedPhotoDueAt;
   private ArtRepository.Artwork pendingArtwork, frontArtwork;
   private Call photoCall;
   private boolean photoLoading;
@@ -728,6 +732,8 @@ final class AmbientView extends FrameLayout {
       refreshWakeText();
       ui.postDelayed(shiftTick, SHIFT_MS);
       startBackground();
+      // A fresh feed may still be cached, so renderNews may not run again.
+      if (!newsTitleViews.isEmpty()) startNewsScroll();
       refreshData();
     } else {
       enterPhotoMode(mode);
@@ -777,7 +783,10 @@ final class AmbientView extends FrameLayout {
 
   /** Prepare before standby, and keep downloading while the user touches or talks. */
   void preparePhotos() {
-    if (photoPrepared) return;
+    if (photoPrepared) {
+      prefetchPhoto();
+      return;
+    }
     photoPrepared = true;
     final int generation = photoGeneration;
     photoLoading = true;
@@ -790,19 +799,15 @@ final class AmbientView extends FrameLayout {
           return;
         }
         photoLoading = false;
-        if (cached != null && frontBitmap == null) {
-          finishPhotoTransition();
-          photoA.setImageBitmap(cached);
-          photoA.setAlpha(1f);
-          frontBitmap = cached;
-          frontIsA = true;
-          photoDueAt = SystemClock.elapsedRealtime() + PHOTO_MS;
-          photoEmpty.setVisibility(GONE);
-          clearPhotoFallback();
-          frontMode = Mode.PHOTO;
-          if (isShowing() && mode == Mode.PHOTO) ui.postDelayed(photoTick, PHOTO_MS);
-        } else if (cached != null) cached.recycle();
-        prefetchCurrent();
+        if (cached != null) {
+          savedPhoto = cached;
+          savedPhotoDueAt = SystemClock.elapsedRealtime() + PHOTO_MS;
+          if (isShowing() && mode == Mode.PHOTO) {
+            restorePhoto();
+            advancePhotoIfReady();
+          }
+        }
+        prefetchPhoto();
       });
     }, "photo-cache").start();
   }
@@ -813,19 +818,23 @@ final class AmbientView extends FrameLayout {
    * first painting before standby, so entering art mode shows art at once.
    */
   void prepareArt() {
-    if (pendingPhoto != null && pendingMode == Mode.PHOTO) {
-      pendingPhoto.recycle();
-      pendingPhoto = null;
-      pendingMode = null;
-      if (pendingPhotoFile != null) remotePhotos.discard(pendingPhotoFile);
-      pendingPhotoFile = null;
-    }
-    if (artPrepared) {
-      prefetchArt();
-      return;
-    }
-    artPrepared = true;
     prefetchArt();
+  }
+
+  private void restorePhoto() {
+    if (savedPhoto == null) return;
+    frontBitmap = savedPhoto;
+    savedPhoto = null;
+    frontMode = Mode.PHOTO;
+    photoDueAt = savedPhotoDueAt;
+    frontIsA = true;
+    photoA.setImageBitmap(frontBitmap);
+    photoA.setAlpha(1f);
+    photoA.bringToFront();
+    photoTopGradient.bringToFront();
+    photoClockBlock.bringToFront();
+    photoEmpty.setVisibility(GONE);
+    clearPhotoFallback();
   }
 
   /** Cached/API photos replace the temporary scenic background only when fully ready. */
@@ -845,7 +854,12 @@ final class AmbientView extends FrameLayout {
       finishPhotoTransition();
       photoA.setImageBitmap(null);
       photoB.setImageBitmap(null);
-      frontBitmap.recycle();
+      if (frontMode == Mode.PHOTO) {
+        savedPhoto = frontBitmap;
+        savedPhotoDueAt = photoDueAt;
+      } else {
+        frontBitmap.recycle();
+      }
       frontBitmap = null;
       frontMode = null;
       frontArtwork = null;
@@ -855,18 +869,14 @@ final class AmbientView extends FrameLayout {
       if (frontBitmap == null) photoEmpty.setText("正在抓取 CC0 名画…");
       else showArtCaption(frontArtwork);
     } else {
-      showPhotoDownloadProgress();
+      restorePhoto();
+      if (frontBitmap == null) showPhotoDownloadProgress();
     }
     photoEmpty.setVisibility(frontBitmap == null ? VISIBLE : GONE);
     if (frontBitmap == null) loadPhotoFallback();
     if (art) prepareArt(); else preparePhotos();
     advancePhotoIfReady();
-    if (frontBitmap != null) {
-      ui.postDelayed(photoTick, Math.max(0, photoDueAt - SystemClock.elapsedRealtime()));
-      prefetchCurrent();
-      return true;
-    }
-    return false;
+    return frontBitmap != null;
   }
 
   private void loadPhotoFallback() {
@@ -1567,9 +1577,12 @@ final class AmbientView extends FrameLayout {
     photoCall = null;
     photoLoading = false;
     photoPrepared = false;
-    artPrepared = false;
+    artLoading = false;
+    if (savedPhoto != null) savedPhoto.recycle();
+    savedPhoto = null;
+    if (pendingArt != null) pendingArt.recycle();
+    pendingArt = null;
     pendingArtwork = null;
-    pendingMode = null;
     ui.removeCallbacks(photoTick);
     ui.removeCallbacks(photoRetry);
     if (pendingPhoto != null) pendingPhoto.recycle();
@@ -1579,24 +1592,15 @@ final class AmbientView extends FrameLayout {
   }
 
   private void prefetchCurrent() {
-    if (pendingPhoto != null && pendingMode != mode && mode != Mode.INFO) {
-      // Prefetched for the other frame mode before the user switched.
-      pendingPhoto.recycle();
-      pendingPhoto = null;
-      pendingArtwork = null;
-      pendingMode = null;
-      if (pendingPhotoFile != null) remotePhotos.discard(pendingPhotoFile);
-      pendingPhotoFile = null;
-    }
     if (mode == Mode.ART) prefetchArt();
-    else prefetchPhoto();
+    else if (mode == Mode.PHOTO) prefetchPhoto();
   }
 
   private void prefetchArt() {
-    if (!artPrepared || photoLoading || pendingPhoto != null) return;
+    if (artLoading || pendingArt != null) return;
     ui.removeCallbacks(photoRetry);
     final int generation = photoGeneration;
-    photoLoading = true;
+    artLoading = true;
     new Thread(() -> {
       Bitmap decoded = null;
       ArtRepository.Artwork artwork = null;
@@ -1616,20 +1620,19 @@ final class AmbientView extends FrameLayout {
           if (bitmap != null) bitmap.recycle();
           return;
         }
-        photoLoading = false;
+        artLoading = false;
         if (bitmap == null) {
           if (frontBitmap == null && mode == Mode.ART) {
             photoEmpty.setText("名画抓取失败，正在自动重试…");
             photoEmpty.setVisibility(VISIBLE);
           }
-          ui.postDelayed(photoRetry, PHOTO_RETRY_MS);
+          if (mode == Mode.ART) ui.postDelayed(photoRetry, PHOTO_RETRY_MS);
           return;
         }
-        pendingPhoto = bitmap;
-        pendingMode = Mode.ART;
+        pendingArt = bitmap;
         pendingArtwork = ready;
         requestArtCaption(ready, generation, 0);
-        advancePhotoIfReady();
+        if (mode == Mode.ART) advancePhotoIfReady();
       });
     }, "art-download").start();
   }
@@ -1642,7 +1645,7 @@ final class AmbientView extends FrameLayout {
     photoCall = call;
     photoLoading = true;
     photoDownloadedBytes = 0;
-    if (frontBitmap == null) showPhotoDownloadProgress();
+    if (mode == Mode.PHOTO && frontBitmap == null) showPhotoDownloadProgress();
     new Thread(() -> {
       File downloaded = null;
       Bitmap decoded = null;
@@ -1650,7 +1653,7 @@ final class AmbientView extends FrameLayout {
         downloaded = remotePhotos.download(call, (received, total) -> ui.post(() -> {
           if (generation != photoGeneration || photoCall != call) return;
           photoDownloadedBytes = received;
-          if (frontBitmap == null) showPhotoDownloadProgress();
+          if (mode == Mode.PHOTO && frontBitmap == null) showPhotoDownloadProgress();
         }));
         if (RemotePhotoRepository.looksComplete(downloaded)) {
           decoded = decodeSampled(downloaded);
@@ -1674,43 +1677,41 @@ final class AmbientView extends FrameLayout {
         photoLoading = false;
         if (bitmap == null) {
           if (file != null) remotePhotos.discard(file);
-          if (frontBitmap == null) {
+          if (mode == Mode.PHOTO && frontBitmap == null) {
             photoEmpty.setText("照片下载失败，正在自动重试…");
             photoEmpty.setVisibility(VISIBLE);
           }
-          ui.postDelayed(photoRetry, PHOTO_RETRY_MS);
+          if (mode == Mode.PHOTO) ui.postDelayed(photoRetry, PHOTO_RETRY_MS);
           return;
         }
         pendingPhoto = bitmap;
         pendingPhotoFile = file;
-        pendingMode = Mode.PHOTO;
-        pendingArtwork = null;
-        advancePhotoIfReady();
+        if (mode == Mode.PHOTO) advancePhotoIfReady();
       });
     }, "photo-download").start();
   }
 
   private void advancePhotoIfReady() {
-    if (!isShowing() || mode == Mode.INFO) return;
+    if (!isShowing() || (mode != Mode.PHOTO && mode != Mode.ART)) return;
     long remaining = photoDueAt - SystemClock.elapsedRealtime();
     if (frontBitmap != null && remaining > 0) {
       ui.removeCallbacks(photoTick);
       ui.postDelayed(photoTick, remaining);
       return;
     }
-    if (pendingPhoto == null || pendingMode != mode) {
-      // The deadline does not trigger a second request or clear the current image.
-      // An in-flight request switches the image when it eventually succeeds.
-      return;
-    }
-    Bitmap bitmap = pendingPhoto;
-    pendingPhoto = null;
-    ArtRepository.Artwork artwork = pendingArtwork;
-    pendingArtwork = null;
-    pendingMode = null;
-    if (pendingPhotoFile != null) {
-      if (!remotePhotos.promote(pendingPhotoFile)) remotePhotos.discard(pendingPhotoFile);
-      pendingPhotoFile = null;
+    Bitmap bitmap = mode == Mode.ART ? pendingArt : pendingPhoto;
+    if (bitmap == null) return;
+    ArtRepository.Artwork artwork = null;
+    if (mode == Mode.ART) {
+      pendingArt = null;
+      artwork = pendingArtwork;
+      pendingArtwork = null;
+    } else {
+      pendingPhoto = null;
+      if (pendingPhotoFile != null) {
+        if (!remotePhotos.promote(pendingPhotoFile)) remotePhotos.discard(pendingPhotoFile);
+        pendingPhotoFile = null;
+      }
     }
     finishPhotoTransition();
     ImageView incoming = frontIsA ? photoB : photoA;
