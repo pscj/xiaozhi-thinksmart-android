@@ -3,8 +3,8 @@ package com.justhalfbit.thinksmart;
 import java.time.LocalDate;
 
 /**
- * 明日五行穿衣 (tomorrow's five-element dressing guide), computed entirely on-device from
- * the date — no hub, no network. The day's stem-branch （干支） comes from the standard
+ * 五行穿衣 (five-element dressing guide for today and tomorrow), computed entirely
+ * on-device from the date — no hub, no network. The day's stem-branch （干支） comes from the standard
  * day-count formula over the epoch day; the branch fixes the day's element, and the five
  * luck tiers follow the generating/overcoming cycles:
  *

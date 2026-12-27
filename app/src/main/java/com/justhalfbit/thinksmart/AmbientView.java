@@ -206,7 +206,7 @@ final class AmbientView extends FrameLayout {
   private long photoDueAt;
   private Bitmap pendingPhoto, retiringPhoto;
   private File pendingPhotoFile;
-  /** The "tomorrow" the dressing panel currently shows; rebuilt when the date rolls over. */
+  /** The "today" the dressing panel currently shows; rebuilt when the date rolls over. */
   private LocalDate dressDate;
   /** The last news feed rendered; re-rendered when the news list's height changes. */
   private AmbientData.NewsFeed lastNewsFeed;
@@ -437,8 +437,9 @@ final class AmbientView extends FrameLayout {
           }
         });
 
-    // The dressing panel's title is exactly 「明日五行穿衣」 — no date or ganzhi suffix;
-    // its five tier rows are (re)built by renderDressPanel whenever the date rolls over.
+    // The dressing panel's title is exactly 「五行穿衣」 — no date or ganzhi suffix;
+    // its today/tomorrow groups are (re)built by renderDressPanel whenever the date
+    // rolls over.
     dressPanel = new LinearLayout(context);
     dressPanel.setOrientation(LinearLayout.VERTICAL);
     GradientDrawable dressBg = new GradientDrawable();
@@ -446,7 +447,7 @@ final class AmbientView extends FrameLayout {
     dressBg.setCornerRadius(dp(14));
     dressBg.setStroke(dp(1), 0xffebdfc6);
     dressPanel.setBackground(dressBg);
-    dressPanel.setPadding(dp(DRESS_PAD_H_DP), dp(10), dp(DRESS_PAD_H_DP), dp(10));
+    dressPanel.setPadding(dp(DRESS_PAD_H_DP), dp(8), dp(DRESS_PAD_H_DP), dp(8));
     LinearLayout.LayoutParams dressParams = new LinearLayout.LayoutParams(dp(DRESS_W_DP), -2);
     dressParams.leftMargin = dp(16);
     // Bottom-anchored: the panel's lower edge sits on the news region's bottom edge,
@@ -1163,29 +1164,37 @@ final class AmbientView extends FrameLayout {
     wxFallback.setVisibility(VISIBLE);
   }
 
-  // ---- tomorrow's five-element dressing guide ----
+  // ---- five-element dressing guide (today + tomorrow, top two tiers) ----
 
   /**
-   * Rebuild the dressing panel when the date rolls over. Tomorrow's tiers are computed
-   * from the date on the spot (see WuxingDress) — nothing is cached across days, so the
-   * panel is always tomorrow's, never yesterday's leftovers.
+   * Rebuild the dressing panel when the date rolls over. Today's and tomorrow's top
+   * two tiers （大吉/次吉） are computed from the date on the spot (see WuxingDress) —
+   * nothing is cached across days, so the panel always shows the current pair of
+   * days, never yesterday's leftovers. Called from renderClock, so it rolls over at
+   * midnight on the same cadence as the date line. Total height stays at the old
+   * five-tier panel's ~200 dp: padding 16 + title 26 + two day groups (label 18 +
+   * two 23 dp rows with 3 dp gaps) + a 13 dp divider slot.
    */
   private void renderDressPanel() {
-    LocalDate tomorrow = LocalDate.now().plusDays(1);
-    if (tomorrow.equals(dressDate)) return;
-    dressDate = tomorrow;
+    LocalDate today = LocalDate.now();
+    if (today.equals(dressDate)) return;
+    dressDate = today;
     dressRows.removeAllViews();
-    WuxingDress.Element[] tiers = WuxingDress.tiersFor(tomorrow);
+    LocalDate[] days = {today, today.plusDays(1)};
+    String[] dayNames = {"今天", "明天"};
     // Panel width follows its widest content, measured: the title with a probe Paint,
-    // each tier row at its established pitch (the tier-name slot plus one fixed slot
-    // per swatch) — plus the panel's own side padding. No fixed width with empty
+    // each shown tier row at its established pitch (the tier-name slot plus one fixed
+    // slot per swatch) — plus the panel's own side padding. No fixed width with empty
     // room at the rows' right; the panel's right edge stays put and the weighted
     // news column on its left absorbs the freed width.
     int widestRowPx = 0;
-    for (WuxingDress.Element tierElement : tiers) {
-      int rowPx =
-          dp(DRESS_TIER_W_DP) + WuxingDress.swatches(tierElement).length * dp(DRESS_SWATCH_W_DP);
-      widestRowPx = Math.max(widestRowPx, rowPx);
+    for (LocalDate day : days) {
+      WuxingDress.Element[] tiers = WuxingDress.tiersFor(day);
+      for (int i = 0; i < 2; i++) {
+        int rowPx =
+            dp(DRESS_TIER_W_DP) + WuxingDress.swatches(tiers[i]).length * dp(DRESS_SWATCH_W_DP);
+        widestRowPx = Math.max(widestRowPx, rowPx);
+      }
     }
     int titlePx = (int) Math.ceil(textWidthPx(DRESS_TITLE, sp(20), true)) + dp(2);
     int panelWPx = Math.max(titlePx, widestRowPx) + 2 * dp(DRESS_PAD_H_DP);
@@ -1194,42 +1203,60 @@ final class AmbientView extends FrameLayout {
       panelLp.width = panelWPx;
       dressPanel.setLayoutParams(panelLp);
     }
-    for (int i = 0; i < WuxingDress.TIER_NAMES.length; i++) {
-      LinearLayout row = new LinearLayout(getContext());
-      row.setOrientation(LinearLayout.HORIZONTAL);
-      row.setGravity(Gravity.CENTER_VERTICAL);
-      // Exact row height: the panel's total height is a known constant (see the budget
-      // note at the geometry constants), so all five tiers fit by construction instead
-      // of the last ones being squeezed into whatever height is left over.
-      LinearLayout.LayoutParams rowParams =
-          new LinearLayout.LayoutParams(-1, dp(DRESS_ROW_H_DP));
-      rowParams.topMargin = dp(i == 0 ? 8 : 6);
-      dressRows.addView(row, rowParams);
-      TextView tier = text(WuxingDress.TIER_NAMES[i], 17, tierColor(i));
-      if (i == 0) tier.setTypeface(null, Typeface.BOLD);
-      row.addView(tier, new LinearLayout.LayoutParams(dp(DRESS_TIER_W_DP), -2));
-      // Each colour sits in a fixed-pitch slot: dot + single-character name, white.
-      for (WuxingDress.Swatch swatch : WuxingDress.swatches(tiers[i])) {
-        LinearLayout slot = new LinearLayout(getContext());
-        slot.setOrientation(LinearLayout.HORIZONTAL);
-        slot.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(slot, new LinearLayout.LayoutParams(dp(DRESS_SWATCH_W_DP), -2));
-        View dot = new View(getContext());
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(swatch.color);
-        dotBg.setStroke(dp(1), 0x3340342a);
-        dot.setBackground(dotBg);
-        slot.addView(dot, new LinearLayout.LayoutParams(dp(13), dp(13)));
-        TextView name = text(swatch.name, 16, 0xff7a6a58);
-        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-2, -2);
-        nameParams.leftMargin = dp(5);
-        slot.addView(name, nameParams);
+    for (int d = 0; d < days.length; d++) {
+      if (d > 0) {
+        View divider = new View(getContext());
+        divider.setBackgroundColor(0xffeadfc8);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1));
+        dividerParams.topMargin = dp(6);
+        dividerParams.bottomMargin = dp(6);
+        dressRows.addView(divider, dividerParams);
+      }
+      TextView dayLabel = text(dayNames[d], 14, 0xff7a5a34);
+      dayLabel.setTypeface(null, Typeface.BOLD);
+      dayLabel.setGravity(Gravity.CENTER_VERTICAL);
+      LinearLayout.LayoutParams labelParams =
+          new LinearLayout.LayoutParams(-1, dp(DRESS_LABEL_H_DP));
+      labelParams.topMargin = dp(d == 0 ? 4 : 0);
+      dressRows.addView(dayLabel, labelParams);
+      WuxingDress.Element[] tiers = WuxingDress.tiersFor(days[d]);
+      for (int i = 0; i < 2; i++) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        // Exact row height: the panel's total height is a known constant (see the
+        // budget note above), so both day groups fit by construction instead of the
+        // last rows being squeezed into whatever height is left over.
+        LinearLayout.LayoutParams rowParams =
+            new LinearLayout.LayoutParams(-1, dp(DRESS_ROW_H_DP));
+        rowParams.topMargin = dp(3);
+        dressRows.addView(row, rowParams);
+        TextView tier = text(WuxingDress.TIER_NAMES[i], 17, tierColor(i));
+        tier.setTypeface(null, Typeface.BOLD);
+        row.addView(tier, new LinearLayout.LayoutParams(dp(DRESS_TIER_W_DP), -2));
+        // Each colour sits in a fixed-pitch slot: dot + single-character name.
+        for (WuxingDress.Swatch swatch : WuxingDress.swatches(tiers[i])) {
+          LinearLayout slot = new LinearLayout(getContext());
+          slot.setOrientation(LinearLayout.HORIZONTAL);
+          slot.setGravity(Gravity.CENTER_VERTICAL);
+          row.addView(slot, new LinearLayout.LayoutParams(dp(DRESS_SWATCH_W_DP), -2));
+          View dot = new View(getContext());
+          GradientDrawable dotBg = new GradientDrawable();
+          dotBg.setShape(GradientDrawable.OVAL);
+          dotBg.setColor(swatch.color);
+          dotBg.setStroke(dp(1), 0x3340342a);
+          dot.setBackground(dotBg);
+          slot.addView(dot, new LinearLayout.LayoutParams(dp(13), dp(13)));
+          TextView name = text(swatch.name, 16, 0xff7a6a58);
+          LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-2, -2);
+          nameParams.leftMargin = dp(5);
+          slot.addView(name, nameParams);
+        }
       }
     }
   }
 
-  /** Tier names all take the ink colour on the light ground; 大吉 keeps its bold, set at the call site. */
+  /** Tier names take the ink colour on the light ground; bold is set at the call site. */
   private static int tierColor(int tierIndex) {
     return 0xff40342a;
   }
@@ -1921,10 +1948,12 @@ final class AmbientView extends FrameLayout {
   /** News scroll driver cadence (ms): 25 ticks a second is smooth at this speed. */
   private static final long NEWS_SCROLL_TICK_MS = 40;
 
-  /** Dressing panel exact title and tier-row heights (dp); see the budget note above. */
-  private static final int DRESS_TITLE_H_DP = 28;
+  /** Dressing panel exact title, day-label and tier-row heights (dp); see renderDressPanel. */
+  private static final int DRESS_TITLE_H_DP = 26;
 
-  private static final int DRESS_ROW_H_DP = 24;
+  private static final int DRESS_LABEL_H_DP = 18;
+
+  private static final int DRESS_ROW_H_DP = 23;
 
   /**
    * Dressing-guide panel width at construction; renderDressPanel replaces it with the
@@ -1934,7 +1963,7 @@ final class AmbientView extends FrameLayout {
   private static final int DRESS_W_DP = 300;
 
   /** The dressing panel's title text — exactly this, no date or ganzhi suffix. */
-  private static final String DRESS_TITLE = "明日五行穿衣";
+  private static final String DRESS_TITLE = "五行穿衣";
 
   /** Dressing panel horizontal padding (dp), each side. */
   private static final int DRESS_PAD_H_DP = 18;
