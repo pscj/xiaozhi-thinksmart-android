@@ -129,7 +129,10 @@ final class AmbientView extends FrameLayout {
         public void run() {
           if (!isShowing()) return;
           renderClock();
-          if (mode == Mode.INFO) refreshData();
+          if (mode == Mode.INFO) {
+            refreshData();
+            healNewsRowCount();
+          }
           ui.postDelayed(this, 1000);
         }
       };
@@ -251,7 +254,7 @@ final class AmbientView extends FrameLayout {
     // the last item can never slide under it.
     infoLayer = new LinearLayout(context);
     infoLayer.setOrientation(LinearLayout.VERTICAL);
-    infoLayer.setPadding(dp(48), dp(INFO_PAD_TOP_DP), dp(48), dp(WAKE_BAR_H + 4));
+    infoLayer.setPadding(dp(48), dp(INFO_PAD_TOP_DP), dp(48), dp(WAKE_BAR_H + 2));
     // The clock lift (see alignClockBlock) pulls the clock column above the top
     // row's frame — which is also above this layer's padding box. A ViewGroup
     // clips its children's drawing to that box by default, so the lifted clock
@@ -350,7 +353,7 @@ final class AmbientView extends FrameLayout {
     wxForecast.setOrientation(LinearLayout.HORIZONTAL);
     LinearLayout.LayoutParams forecastParams =
         new LinearLayout.LayoutParams(-1, dp(FORECAST_H_DP));
-    forecastParams.topMargin = dp(12);
+    forecastParams.topMargin = dp(8);
     infoLayer.addView(wxForecast, forecastParams);
     for (int i = 0; i < fcCards.length; i++) {
       FrameLayout card = new FrameLayout(context);
@@ -404,7 +407,7 @@ final class AmbientView extends FrameLayout {
     newsHead.setOrientation(LinearLayout.HORIZONTAL);
     newsHead.setGravity(Gravity.CENTER_VERTICAL);
     LinearLayout.LayoutParams headParams = new LinearLayout.LayoutParams(-1, -2);
-    headParams.topMargin = dp(12);
+    headParams.topMargin = dp(8);
     newsCol.addView(newsHead, headParams);
     TextView newsTitle = text("今日 AI 新闻", 21, 0xff40342a);
     newsTitle.setTypeface(null, Typeface.BOLD);
@@ -1490,7 +1493,7 @@ final class AmbientView extends FrameLayout {
   /**
    * How many news rows to show. Title-only rows have an exact height (row + gap), so
    * the count is whatever the news list's measured height holds, capped at the feed
-   * layer's item cap; before the first layout the historical four stand in and the
+   * layer's item cap; before the first layout the budgeted five stand in and the
    * list's layout listener re-renders once the real height is known. Rows carrying a
    * summary have wrap height — only the bundled placeholder feed has any — and keep
    * the conservative four.
@@ -1500,9 +1503,24 @@ final class AmbientView extends FrameLayout {
       if (!item.summary.isEmpty()) return Math.min(feed.items.size(), 4);
     }
     int heightPx = newsList.getHeight();
-    if (heightPx <= 0) return 4;
+    if (heightPx <= 0) return 5;
     int fit = heightPx / dp(NEWS_ROW_H_DP + NEWS_ROW_GAP_DP);
     return Math.min(MAX_NEWS_ROWS, fit);
+  }
+
+  /**
+   * Self-heal for a stale row count: the limit is normally recomputed when the feed
+   * renders and when the list's height changes, but a render that landed during a
+   * transient layout (forecast strip or clock-lift padding still settling) could
+   * stick at too few rows with blank space below, because no later height change
+   * fired the listener. Once a second, if the rows on screen no longer match what
+   * the list's current height holds, re-render the last feed. A no-op in steady
+   * state, and a short feed simply expects its own size.
+   */
+  private void healNewsRowCount() {
+    if (mode != Mode.INFO || lastNewsFeed == null || newsList.getHeight() <= 0) return;
+    int expected = Math.min(newsRowLimit(lastNewsFeed), lastNewsFeed.items.size());
+    if (newsTitleViews.size() != expected) renderNews(lastNewsFeed);
   }
 
   /**
@@ -1912,24 +1930,29 @@ final class AmbientView extends FrameLayout {
   // came up ~50 dp short: LinearLayout squeezed the overflow out of the dressing
   // panel's lower rows and the third news row). The screen is 800 px tall, ~533 dp at
   // the panel's density: top padding (20 base, growing to the clock lift + 6 when the
-  // clock block is lifted — see alignClockBlock) + top row ~149 + forecast margin 12 +
-  // strip 66 + bottom reserve 58 leaves ~216 dp for the news region. (The top row is
+  // clock block is lifted — see alignClockBlock) + top row ~149 + forecast margin 8 +
+  // strip 66 + bottom reserve 56 leaves ~228 dp for the news region. (The top row is
   // the weather side's ~120 plus the date line: the clock block is shifted until the
   // date line's top meets the cluster's bottom, so the date line itself hangs below
   // that line inside the row.) Against that, the dressing panel is a known
-  // constant — padding 10+10, title 28, first row margin 8, five rows of 24 with
-  // 6 dp gaps ≈ 200 — anchored to the region's bottom edge, and the news column
-  // shows as many exact-pitch rows (gap 8 + height 32) as fit under its ~40 dp of
-  // header, capped at MAX_NEWS_ROWS. Exact heights keep the fit independent of font
-  // metrics.
+  // constant — padding 8+8, title 26, two day groups (label 18 + two rows of 23,
+  // 3 dp gaps) and a 13 dp divider slot ≈ 199 — anchored to the region's bottom
+  // edge; it neither grows nor shrinks the region, whose height is the weighted
+  // remainder. The news column shows as many exact-pitch rows (gap 6 + height 30)
+  // as fit under its ~37 dp of header — five at this budget (228 − 37 = 191 ≥
+  // 5 × 36) — capped at MAX_NEWS_ROWS. The pitch and the trimmed margins are what
+  // keep five rows fitting with the forecast strip present: at the old 40 dp pitch
+  // and margins the same budget held only four, and any growth above (strip
+  // appearing, clock-lift padding) dropped it to three with blank space below.
+  // Exact heights keep the fit independent of font metrics.
   /** Absolute cap on visible news rows; the shown count follows the region's height. */
   private static final int MAX_NEWS_ROWS = 8;
 
   /** Exact height of a title-only news row (dp); see the budget note above. */
-  private static final int NEWS_ROW_H_DP = 32;
+  private static final int NEWS_ROW_H_DP = 30;
 
   /** Vertical gap above each news row (dp): the row pitch is height + gap. */
-  private static final int NEWS_ROW_GAP_DP = 8;
+  private static final int NEWS_ROW_GAP_DP = 6;
 
   /**
    * Shared speed of the synchronized news-title scroll (dp per second):
