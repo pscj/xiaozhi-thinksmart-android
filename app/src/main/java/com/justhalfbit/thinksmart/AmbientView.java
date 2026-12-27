@@ -1491,19 +1491,20 @@ final class AmbientView extends FrameLayout {
   }
 
   /**
-   * How many news rows to show. Title-only rows have an exact height (row + gap), so
-   * the count is whatever the news list's measured height holds, capped at the feed
-   * layer's item cap; before the first layout the budgeted five stand in and the
-   * list's layout listener re-renders once the real height is known. Rows carrying a
-   * summary have wrap height — only the bundled placeholder feed has any — and keep
-   * the conservative four.
+   * How many news rows to show: four at most (the user's pick, 2026-12-27 — the
+   * feed still carries ten, the screen shows the first four). Title-only rows have
+   * an exact height (row + gap), so below the cap the count is whatever the news
+   * list's measured height holds; before the first layout the budgeted four stand
+   * in and the list's layout listener re-renders once the real height is known.
+   * Rows carrying a summary have wrap height — only the bundled placeholder feed
+   * has any — and keep the same four.
    */
   private int newsRowLimit(AmbientData.NewsFeed feed) {
     for (AmbientData.NewsItem item : feed.items) {
-      if (!item.summary.isEmpty()) return Math.min(feed.items.size(), 4);
+      if (!item.summary.isEmpty()) return Math.min(feed.items.size(), MAX_NEWS_ROWS);
     }
     int heightPx = newsList.getHeight();
-    if (heightPx <= 0) return 5;
+    if (heightPx <= 0) return MAX_NEWS_ROWS;
     int fit = heightPx / dp(NEWS_ROW_H_DP + NEWS_ROW_GAP_DP);
     return Math.min(MAX_NEWS_ROWS, fit);
   }
@@ -1938,21 +1939,22 @@ final class AmbientView extends FrameLayout {
   // constant — padding 8+8, title 26, two day groups (label 18 + two rows of 23,
   // 3 dp gaps) and a 13 dp divider slot ≈ 199 — anchored to the region's bottom
   // edge; it neither grows nor shrinks the region, whose height is the weighted
-  // remainder. The news column shows as many exact-pitch rows (gap 6 + height 30)
-  // as fit under its ~37 dp of header — five at this budget (228 − 37 = 191 ≥
-  // 5 × 36) — capped at MAX_NEWS_ROWS. The pitch and the trimmed margins are what
-  // keep five rows fitting with the forecast strip present: at the old 40 dp pitch
-  // and margins the same budget held only four, and any growth above (strip
-  // appearing, clock-lift padding) dropped it to three with blank space below.
-  // Exact heights keep the fit independent of font metrics.
-  /** Absolute cap on visible news rows; the shown count follows the region's height. */
-  private static final int MAX_NEWS_ROWS = 8;
+  // remainder. The news column shows four exact-pitch rows (gap 8 + height 32)
+  // under its ~37 dp of header: 228 − 37 = 191 ≥ 4 × 40, so four rows fit with
+  // ~31 dp to spare even with the forecast strip present, and the trimmed margins
+  // above keep that true when the clock lift grows the top padding. (One build
+  // squeezed five rows in at a 36 dp pitch; the user picked four rows at the
+  // original roomy pitch instead, 2026-12-27 — the spare space below the fourth
+  // row is expected, not a shortfall to fill.) Exact heights keep the fit
+  // independent of font metrics.
+  /** Cap on visible news rows — four by the user's pick; the feed still carries ten. */
+  private static final int MAX_NEWS_ROWS = 4;
 
   /** Exact height of a title-only news row (dp); see the budget note above. */
-  private static final int NEWS_ROW_H_DP = 30;
+  private static final int NEWS_ROW_H_DP = 32;
 
   /** Vertical gap above each news row (dp): the row pitch is height + gap. */
-  private static final int NEWS_ROW_GAP_DP = 6;
+  private static final int NEWS_ROW_GAP_DP = 8;
 
   /**
    * Shared speed of the synchronized news-title scroll (dp per second):
